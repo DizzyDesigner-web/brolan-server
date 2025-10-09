@@ -100,16 +100,16 @@ const sendBookingConfirmationEmail = inngest.createFunction(
                 <p>Enjoy The Movie!</p>
                 <p>Thanks for booking with us!<br/>-Vostard Unit</p>
                 </div>`
-        })
-    })
-    const sent = results.filter(r => r.status === "fulfilled").length;
-    const failed = results.length - sent;
+            })
+            const sent = results.filter(r => r.status === "fulfilled").length;
+            const failed = results.length - sent;
 
-    return {
-        sent,
-        failed,
-        message: `Sent ${sent} reminder(s), ${failed} failed.`
-    }
+            return {
+                sent,
+                failed,
+                message: `Sent ${sent} reminder(s), ${failed} failed.`
+            }
+    })
 
     // Inngest Functions to send remiders
     const sendShowReminders = inngest.createFunction(
@@ -133,7 +133,7 @@ const sendBookingConfirmationEmail = inngest.createFunction(
 
                     const userIds = [... new set(Object.values(show.occupiedSeats))];
                     if(userIds.length === 0) continue;
-
+                    
                     const users = await User.find({_id: {$in: userIds}}).select("name email");
                     for(const user of users){
                         tasks.push({
@@ -157,7 +157,18 @@ const sendBookingConfirmationEmail = inngest.createFunction(
                     reminderTasks.map(task => sendEmail({
                         to: task.userEmail,
                         subject: `Reminder: Your movie "${task.movieTitle}" starts soon!`,
-                        body: 
+                        body: `<div style="font-family: Arial, sans-serif; padding: 20px;">
+                            <h2> Hello ${task.userName},</h2>
+                            <p>This is a quick that your movie:</p>
+                            <h3 style="color: #F84565;">"${task.movieTitle}</h3>
+                            <p>
+                                is scheduled for <strong>${new Date(task.movieTitle).toLocaleDateString('en-US',{timeZone: 'Asia/Jakarta'})}</strong> at
+                                <strong>${new Date(task.showTime).toLocaleTimeString('en-US',{timeZone: 'Asia/Jakarta'})}</strong>.
+                                </p>
+                                <p>It start in approximately<strong>8 Hours</strong>- Make sure you're ready!</p>
+                                </br>
+                                <p>Enjoy the show!<br/>-Vostard Unit</p>
+                                </div>`
                     }))
                 )
             })
