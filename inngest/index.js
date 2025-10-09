@@ -1,5 +1,9 @@
 import { Inngest } from "inngest";
 import User from "../models/User.js";
+import Bookings from "../models/Bookings.js";
+import Show from "../models/Show.js";
+import { model, set } from "mongoose";
+import sendEmail from "../configs/nodeMailers.js";
 
 // Create a client to send and receive events
 export const inngest = new Inngest({ id: "movie-ticket-booking" });
@@ -19,6 +23,7 @@ const syncUserCreation = inngest.createFunction(
         await User.create(userData)
     }
 )
+
 
 //Inngest Function to delete user from database
 const syncUserDeletion = inngest.createFunction(
@@ -45,5 +50,124 @@ const syncUserUpdation = inngest.createFunction(
         await User.findByIdAndUpdate(id, userData)
     }
 )
+// Inngest Function to cancel booking and release seats of show after 10 minutes of booking created if payment is not made
+const releaseSeatsAndDeleteBooking = inngest.createFunction(
+    {id: "release-seats-delete-booking"},
+    {event: "app/checkpayment"},
+    async ({event, step})=>{
+        const tenMinutesLater = new Date(Date.now() + 10* 60* 1000);
+        await step.sleepUntil('wait-for-10-minutes', tenMinutesLater)
 
-export const functions = [syncUserCreation,syncUserDeletion,syncUserUpdation];
+        await step.run('check-payment-status',async ()=>{
+            const bookingId = event.data.bookingId;
+            const booking = await Bookings.findById(bookingId)
+
+            // If payment is not made, release seats and delete booking
+            if(!booking.isPaid){
+                const show = await Show.findById(booking.show);
+                booking.bookedSeats.forEach((seat)=>{
+                    delete show.occupiedSeats[seat]
+                });
+                show.markModified('occupiedSeats')
+                await show.save()
+                await Bookings.findByIdAndDelete(booking._id)
+            }
+        })
+    }
+)
+
+// Inngest Functions to send email when user books a show
+const sendBookingConfirmationEmail = inngest.createFunction(
+    {id:"send-booking-confirmation-email"},
+    {event:"app/show.booked"},
+    async ({event, step})=>{
+        const {bookingId} = event.data;
+        
+        const booking = await Bookings.findById(bookingId).populate('user').populate({
+            path: 'show',
+            populate: {path: 'movie', model: "Movie"}
+        }).populate('user');
+
+        await sendEmail ({
+            to: booking.user.email,
+            subject: `payment confirmation: "${booking.show.movie.title}"booked!`,
+            body: `<div style="font-family: Arial, sans-serif; line-height:1.5;>
+            <h2> Hi ${booking.user.name},</h2>
+            <p> Your booking for <strong style="color: #F84565;">"${booking.show.movie.title}"</strong> is confirmed!</p>
+                <strong>Date:</strong> ${new Date(booking.show.showDateTime).toLocaleDateString('en-US',{timeZone: 'Asia/Jakarta'})}<br/>
+                <strong>Time:</strong> ${new Date(booking.show.showDateTime).toLocaleTimeString('en-US',{timeZone: 'Asia/Jakarta'})}
+                </p>
+                <p>Enjoy The Movie!</p>
+                <p>Thanks for booking with us!<br/>-QuickShow Team</p>
+                </div>`
+        })
+    })
+    const sent = results.filter(r => r.status === "fulfilled").length;
+    const failed = results.length - sent;
+
+    return {
+        sent,
+        failed,
+        message: `Sent ${sent} reminder(s),`
+    }
+
+    // Inngest Functions to send remiders
+    const sendShowReminders = inngest.createFunction(
+        {id: "send-show-reminders"},
+        {cron: "0 */8 * * * "}, // Every 8 hours
+        async ({step}) =>{
+            const now = new Date();
+            const in8Hours = new Date(now.getTime() + 8 * 60 * 60 * 1000);
+            const windowStart = new Date(in8Hours.getTime() - 10 * 60 * 1000);
+
+            // Prepare reminder tasks
+            const reminderTasks = await step.run("prepare-reminder-tasks", async()=>{
+                const shows = await Show.find({
+                    showTime: {$gte: windowStart, $lte: in8Hours},
+                }).populate('movie');
+
+                const tasks = [];
+
+                for(const show of shows){
+                    if(!show.movie || !show.occupiedSeats) continue;
+
+                    const userIds = [... new set(Object.values(show.occupiedSeats))];
+                    if(userIds.length === 0) continue;
+
+                    const users = await User.find({_id: {$in: userIds}}).select("name email");
+                    for(const user of users){
+                        tasks.push({
+                            userEmail: user.email,
+                            userName : user.name,
+                            movieTitle: show.movie.title,
+                            showTime: show.showTime,
+                        })
+                    }
+                }
+                return tasks;
+            })
+
+            if(reminderTasks.length === 0){
+                return{sent: 0, message: "No Reminders to send."}
+            }
+
+            // Send reminder emails
+            const results = await step.run('send-all-reminders', async ()=>{
+                return await Promise.allSettled(
+                    reminderTasks.map(task => sendEmail({
+                        to: task.userEmail,
+                        subject: `Reminder: Your movie "${task.movieTitle}" starts soon!`,
+                        body: 
+                    }))
+                )
+            })
+        }
+    )
+
+export const functions = [
+    syncUserCreation,
+    syncUserDeletion,
+    syncUserUpdation,
+    releaseSeatsAndDeleteBooking,
+    sendBookingConfirmationEmail
+];
